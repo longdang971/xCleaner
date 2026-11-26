@@ -140,15 +140,26 @@ struct SystemJunkScanner: ModuleScanner {
             of: FileUtils.homePath("Library/Caches"),
             skip: ["CloudKit", "com.apple.containermanagerd", "com.apple.nsurlsessiond"],
             cancel: cancel,
-            progress: { report(0, "Bộ nhớ đệm: \($0)", $1) },
+            // Chặng này còn hai bước sau (container, Application Support) nên Caches chỉ
+            // chiếm 60% suất — không thì vòng % chạy hết rồi đứng im suốt hai bước kia.
+            progress: { report(0, "Bộ nhớ đệm: \($0)", $1 * 0.6) },
             found: { stage.found($0, $1) })
-        userCache.append(contentsOf: itemsFromChildren(
-            of: FileUtils.homePath("Library/Containers"),
-            cancel: cancel).compactMap { item -> CleanItem? in
-                // Chỉ lấy thư mục Caches bên trong container, không đụng dữ liệu app.
-                let c = item.url.appendingPathComponent("Data/Library/Caches")
-                return makeItem(c, name: item.name + " (container)", cancel: cancel)
-            })
+        // Chỉ lấy thư mục Caches bên trong container, không đụng dữ liệu app. Đo THẲNG thư
+        // mục Caches: bản cũ đi qua `itemsFromChildren` nên đo trọn từng container (thư, ảnh,
+        // CSDL… hàng trăm nghìn tệp khi có Toàn quyền truy cập đĩa) chỉ để rồi vứt con số đó
+        // đi — vòng quét đứng hàng phút ở mục Caches cuối cùng (com.apple.parsecd).
+        let containers = FileUtils.children(of: FileUtils.homePath("Library/Containers"))
+        for (i, container) in containers.enumerated() {
+            if cancel.isCancelled { break }
+            let n = container.lastPathComponent
+            if n.hasPrefix(".") { continue }
+            report(0, "Bộ nhớ đệm: \(n)", 0.6 + 0.3 * Double(i) / Double(max(1, containers.count)))
+            let c = container.appendingPathComponent("Data/Library/Caches")
+            if let item = makeItem(c, name: prettyName(n) + " (container)", cancel: cancel) {
+                stage.found(item.name, item.size)
+                userCache.append(item)
+            }
+        }
         userCache += scatteredCaches(cancel: cancel, found: { stage.found($0, $1) })
         userCache.sort { $0.size > $1.size }
         found += userCache.reduce(0) { $0 + $1.size }
